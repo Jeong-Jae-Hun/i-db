@@ -40,6 +40,8 @@ db redis -c app-stg-redis GET some:key
 db mcp                                 # AI 에이전트용 읽기 전용 MCP 서버
 ```
 
+DataGrip에서 AWS IAM 인증(AWS Toolkit)으로 만든 RDS PostgreSQL 접속은 비밀번호 대신 그 AWS 프로필로 토큰을 만들어 붙는다. 프로필을 바꾸거나 일반 접속을 IAM으로 돌리려면 `.env`에 `PG_<이름>_AWS_PROFILE=marpple-developer`(필요하면 `PG_<이름>_AWS_REGION`)를 둔다. 자세한 규칙은 SPEC R76이다.
+
 명령 목록은 `db help`로 본다. TUI에서는 `Ctrl+P` 명령 팔레트로 모든 동작을 찾을 수 있다.
 
 ## 원격 실행
