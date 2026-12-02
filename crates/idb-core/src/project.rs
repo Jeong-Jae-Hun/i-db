@@ -108,6 +108,9 @@ pub struct Conn {
     pub workgroup: String,
     pub output: String,
     pub sslmode: String,
+    /// RDS IAM 토큰을 서명할 호스트·포트다(AWS.RdsSigningHost·Port). 비면 host·port 다
+    pub signing_host: String,
+    pub signing_port: u16,
     pub folder: String,
     /// 접속을 읽은 곳이다. `SOURCE_DB` 면 `.dbtui/connections.json`, 비면 DataGrip `.idea` 다
     pub source: String,
@@ -166,6 +169,9 @@ pub fn group_of(c: &Conn) -> &str {
 pub fn folder_of(c: &Conn) -> &str {
     if c.folder.is_empty() { group_of(c) } else { &c.folder }
 }
+
+/// PostgreSQL 접속을 비밀번호 대신 RDS IAM 토큰으로 인증할 때의 auth 값이다.
+pub const AUTH_RDS_IAM: &str = "rds-iam";
 
 /// 접속 이름을 `.env` 키 조각으로 바꾼다: 영숫자 외 문자는 `_`, 대문자.
 pub fn env_name(name: &str) -> String {
@@ -296,6 +302,8 @@ struct XmlSource {
     driver: String,
     jdbc_url: String,
     user: String,
+    auth_provider: String,
+    props: Vec<(String, String)>,
 }
 
 pub fn load_project(dir: &Path) -> Result<Project, LoadError> {
@@ -309,7 +317,7 @@ pub fn load_project(dir: &Path) -> Result<Project, LoadError> {
     };
 
     let local = read_optional(&dir.join(".idea").join("dataSources.local.xml"), parse_data_sources)?;
-    let users: HashMap<String, String> = local.into_iter().map(|s| (s.uuid, s.user)).collect();
+    let local: HashMap<String, XmlSource> = local.into_iter().map(|s| (s.uuid.clone(), s)).collect();
 
     // .env: KEY=VALUE 줄만 읽는다. 없으면 비밀번호 없이 진행한다(R1.1)
     let mut env = HashMap::new();
@@ -363,18 +371,24 @@ pub fn load_project(dir: &Path) -> Result<Project, LoadError> {
             },
         };
         let password = env_password(&env, Some(kind), &s.name);
-        p.conns.push(Conn {
-            user: users.get(&s.uuid).cloned().unwrap_or_default(),
-            name: s.name,
-            uuid: s.uuid,
-            group: s.group,
+        let l = local.get(&s.uuid);
+        let mut c = Conn {
+            user: l.map(|l| l.user.clone()).unwrap_or_default(),
+            name: s.name.clone(),
+            uuid: s.uuid.clone(),
+            group: s.group.clone(),
             kind: Some(kind),
             host,
             port,
             db,
             password,
             ..Default::default()
-        });
+        };
+        if kind == Kind::Pg {
+            let props: Vec<_> = s.props.iter().chain(l.iter().flat_map(|l| &l.props)).collect();
+            rds_iam(&mut c, l.map(|l| l.auth_provider.as_str()).unwrap_or(""), &props, &env);
+        }
+        p.conns.push(c);
     }
     load_db_conns(&mut p, &env)?;
     load_folders(&mut p);
@@ -385,6 +399,26 @@ pub fn load_project(dir: &Path) -> Result<Project, LoadError> {
         p.mapping.insert(key, value);
     }
     Ok(p)
+}
+
+/// DataGrip AWS IAM 인증(AWS Toolkit 의 auth-provider `aws.rds.iam`)이거나 `.env` 에 `PG_<이름>_AWS_PROFILE` 이 있으면
+/// 접속을 RDS IAM 인증으로 둔다. `.env` 의 프로필·리전이 XML 값보다 앞선다.
+fn rds_iam(c: &mut Conn, provider: &str, props: &[&(String, String)], env: &HashMap<String, String>) {
+    let prop = |k: &str| props.iter().find(|(n, _)| n == k).map(|(_, v)| v.trim()).unwrap_or("");
+    let n = env_name(&c.name);
+    let key = |suffix: &str| env.get(&format!("PG_{n}_{suffix}")).map(|v| v.trim()).filter(|v| !v.is_empty());
+    let env_profile = key("AWS_PROFILE");
+    if provider != "aws.rds.iam" && env_profile.is_none() {
+        return;
+    }
+    c.auth = AUTH_RDS_IAM.into();
+    // AWS Toolkit 의 자격 증명 id 는 `profile:<이름>` 이다. 다른 꼴은 기본 체인에 맡긴다
+    c.profile = env_profile
+        .unwrap_or_else(|| prop("AWS.CredentialId").strip_prefix("profile:").unwrap_or(""))
+        .into();
+    c.region = key("AWS_REGION").unwrap_or_else(|| prop("AWS.RegionId")).into();
+    c.signing_host = prop("AWS.RdsSigningHost").into();
+    c.signing_port = prop("AWS.RdsSigningPort").parse().unwrap_or(0);
 }
 
 fn read_optional<T: Default>(path: &Path, parse: fn(&[u8]) -> Result<T, String>) -> Result<T, LoadError> {
@@ -459,7 +493,7 @@ fn child_text(n: roxmltree::Node<'_, '_>, name: &str) -> String {
         .unwrap_or_default()
 }
 
-/// `project>component>data-source` 의 속성과 `driver-ref`·`jdbc-url`·`user-name` 글을 읽는다.
+/// `project>component>data-source` 의 속성과 `driver-ref`·`jdbc-url`·`user-name`·`auth-provider` 글, 추가 JDBC 속성을 읽는다.
 fn parse_data_sources(b: &[u8]) -> Result<Vec<XmlSource>, String> {
     let doc = xml_doc(b)?;
     Ok(component_children(&doc, "data-source")
@@ -470,6 +504,18 @@ fn parse_data_sources(b: &[u8]) -> Result<Vec<XmlSource>, String> {
             driver: child_text(n, "driver-ref"),
             jdbc_url: child_text(n, "jdbc-url"),
             user: child_text(n, "user-name"),
+            auth_provider: child_text(n, "auth-provider"),
+            props: n
+                .children()
+                .filter(|c| c.has_tag_name("jdbc-additional-properties"))
+                .flat_map(|c| c.children().filter(|p| p.has_tag_name("property")))
+                .map(|p| {
+                    (
+                        p.attribute("name").unwrap_or_default().to_string(),
+                        p.attribute("value").unwrap_or_default().to_string(),
+                    )
+                })
+                .collect(),
         })
         .collect())
 }
@@ -767,6 +813,113 @@ mod tests {
         assert_eq!(c("ddb", "", "prod-admin"), "prod");
         assert_eq!(c("app-stg", "", ""), "stg");
         assert_eq!(c("live", "productive.local", ""), "local");
+    }
+
+    #[test]
+    fn DataGrip_AWS_IAM_접속과_env_프로필을_RDS_IAM_으로_읽는다() {
+        let dir = tempfile::tempdir().unwrap();
+        let idea = dir.path().join(".idea");
+        fs::create_dir_all(&idea).unwrap();
+        let src = |name: &str, uuid: &str, host: &str, extra: &str| {
+            format!(
+                r#"<data-source source="LOCAL" name="{name}" uuid="{uuid}"><driver-ref>postgresql</driver-ref>
+                <jdbc-url>jdbc:postgresql://{host}:5432/app</jdbc-url>{extra}</data-source>"#
+            )
+        };
+        let props = r#"<jdbc-additional-properties>
+            <property name="AWS.CredentialId" value="profile:marpple-developer" />
+            <property name="AWS.RegionId" value="ap-northeast-2" />
+            <property name="AWS.RdsSigningHost" value="stg-mp.cluster-x.ap-northeast-2.rds.amazonaws.com" />
+            <property name="AWS.RdsSigningPort" value="5433" />
+            </jdbc-additional-properties>"#;
+        let shared = [
+            src("iam-stg", "u1", "write.db.01.mp.stg.local", props),
+            src("env-stg", "u2", "h2", ""),
+            src("pw-stg", "u3", "h3", ""),
+            src("dg-stg", "u4", "h4", ""),
+        ]
+        .concat();
+        fs::write(
+            idea.join("dataSources.xml"),
+            format!(r#"<project version="4"><component name="DataSourceManagerImpl">{shared}</component></project>"#),
+        )
+        .unwrap();
+        let local = [
+            (
+                "u1",
+                "<auth-provider>aws.rds.iam</auth-provider><user-name>jhj@marpple.com</user-name>",
+            ),
+            ("u2", "<user-name>env@marpple.com</user-name>"),
+            ("u3", "<user-name>app</user-name>"),
+            (
+                "u4",
+                "<auth-provider>dg.aws.profile</auth-provider><user-name>dg@marpple.com</user-name>",
+            ),
+        ]
+        .map(|(u, x)| format!(r#"<data-source name="x" uuid="{u}">{x}</data-source>"#))
+        .concat();
+        fs::write(
+            idea.join("dataSources.local.xml"),
+            format!(r#"<project version="4"><component name="dataSourceStorageLocal">{local}</component></project>"#),
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join(".env"),
+            "PG_ENV_STG_AWS_PROFILE=marpple-operator\nPG_ENV_STG_AWS_REGION=us-east-1\nPG_PW_STG_PASSWORD=secret\n",
+        )
+        .unwrap();
+
+        let p = load_project(dir.path()).unwrap();
+        let iam = p.conn_by_name("iam-stg").unwrap();
+        assert_eq!(
+            (
+                iam.auth.as_str(),
+                iam.profile.as_str(),
+                iam.region.as_str(),
+                iam.user.as_str(),
+                iam.password.as_str()
+            ),
+            (AUTH_RDS_IAM, "marpple-developer", "ap-northeast-2", "jhj@marpple.com", "")
+        );
+        assert_eq!(
+            (iam.host.as_str(), iam.signing_host.as_str(), iam.signing_port),
+            (
+                "write.db.01.mp.stg.local",
+                "stg-mp.cluster-x.ap-northeast-2.rds.amazonaws.com",
+                5433
+            )
+        );
+        let env = p.conn_by_name("env-stg").unwrap();
+        assert_eq!(
+            (
+                env.auth.as_str(),
+                env.profile.as_str(),
+                env.region.as_str(),
+                env.signing_host.as_str(),
+                env.signing_port
+            ),
+            (AUTH_RDS_IAM, "marpple-operator", "us-east-1", "", 0)
+        );
+        let pw = p.conn_by_name("pw-stg").unwrap();
+        assert_eq!((pw.auth.as_str(), pw.profile.as_str(), pw.password.as_str()), ("", "", "secret"));
+        // dg.aws.profile 은 프로필 속성 이름을 몰라 .env 프로필이 있어야 IAM 이다
+        assert_eq!(p.conn_by_name("dg-stg").unwrap().auth, "");
+        assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+    }
+
+    #[test]
+    fn env_프로필이_XML_프로필보다_앞선다() {
+        let mut c = Conn {
+            name: "iam-stg".into(),
+            ..Default::default()
+        };
+        let cred = ("AWS.CredentialId".to_string(), "profile:marpple-developer".to_string());
+        let env = HashMap::from([("PG_IAM_STG_AWS_PROFILE".to_string(), "marpple-admin-read".to_string())]);
+        rds_iam(&mut c, "aws.rds.iam", &[&cred], &env);
+        assert_eq!(
+            (c.auth.as_str(), c.profile.as_str(), c.region.as_str()),
+            (AUTH_RDS_IAM, "marpple-admin-read", "")
+        );
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! PostgreSQL 접속 풀과 CLI 가 쓰는 조회. Go `internal/db` 의 backend·readonly·meta·export(SearchData)·schemadiff·linked 와 같다.
 
 mod edit;
+mod iam;
 mod meta;
 mod ops;
 mod session;
@@ -11,7 +12,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use idb_core::project::{Conn as ConnInfo, Kind};
+use idb_core::project::{AUTH_RDS_IAM, Conn as ConnInfo, Kind};
 use idb_core::result::{MAX_ROWS, NULL_TEXT, QueryResult, cap_cell};
 use idb_core::sqlsafe::{check_read_only_sql, first_sql_word, is_read_only_sql, quote_literal, trim_statement};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -112,6 +113,8 @@ pub struct Pg(Arc<Inner>);
 
 struct Inner {
     cfg: Config,
+    /// RDS IAM 접속이면 연결마다 cfg.password 대신 새 토큰을 쓴다
+    iam: Option<iam::Iam>,
     idle: Mutex<Vec<wire::Conn>>,
     sem: Arc<Semaphore>,
 }
@@ -158,6 +161,16 @@ impl Pg {
         if !c.sslmode.is_empty() {
             sslmode = c.sslmode.clone();
         }
+        let iam = if c.auth == AUTH_RDS_IAM {
+            // 토큰이 평문으로 가지 않게 TLS 를 강제한다. require 는 libpq 처럼 CA 를 보지 않아 RDS CA 없이 붙는다
+            if matches!(sslmode.as_str(), "disable" | "allow" | "prefer") {
+                sslmode = "require".into();
+            }
+            // aws-config 설정 읽기 future 가 커서 힙에 둔다. 그대로 두면 pg() 를 품은 엔진 future 가 커져 디버그 빌드 시험 스레드(2MiB)가 넘친다
+            Some(Box::pin(iam::Iam::load(c, port)).await?)
+        } else {
+            None
+        };
         if !matches!(
             sslmode.as_str(),
             "disable" | "allow" | "prefer" | "require" | "verify-ca" | "verify-full"
@@ -174,6 +187,7 @@ impl Pg {
                 database: c.db.clone(),
                 sslmode,
             },
+            iam,
             idle: Mutex::new(Vec::new()),
             sem: Arc::new(Semaphore::new(MAX_CONNS)),
         }));
@@ -196,6 +210,7 @@ impl Pg {
                 database: "d".into(),
                 sslmode: "disable".into(),
             },
+            iam: None,
             idle: Mutex::new(Vec::new()),
             sem: Arc::new(Semaphore::new(MAX_CONNS)),
         }))
@@ -212,7 +227,16 @@ impl Pg {
         let idle = self.0.idle.lock().unwrap().pop();
         let conn = match idle {
             Some(c) => c,
-            None => wire::Conn::connect(&self.0.cfg).await?,
+            None => match &self.0.iam {
+                Some(iam) => {
+                    let cfg = Config {
+                        password: iam.token(&self.0.cfg.user).await?,
+                        ..self.0.cfg.clone()
+                    };
+                    wire::Conn::connect(&cfg).await?
+                }
+                None => wire::Conn::connect(&self.0.cfg).await?,
+            },
         };
         Ok(Pooled {
             conn: Some(conn),

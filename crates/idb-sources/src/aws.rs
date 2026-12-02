@@ -84,7 +84,7 @@ where
 }
 
 /// 오류와 원인들을 `: ` 로 잇는다(Go 의 %w 사슬 글과 비슷하게).
-fn chain_text(e: &(dyn std::error::Error + 'static)) -> String {
+pub(crate) fn chain_text(e: &(dyn std::error::Error + 'static)) -> String {
     let mut parts = vec![e.to_string()];
     let mut cur = e.source();
     while let Some(s) = cur {
