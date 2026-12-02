@@ -14,10 +14,10 @@ DataGrip 프로젝트 하나를 원본으로 삼아 PostgreSQL과 Redis를 한 �
 
 | 파일 | 읽는 값 |
 |---|---|
-| `.idea/dataSources.xml` | 이름·uuid·그룹·드라이버(`postgresql`/`redis`)·JDBC URL |
-| `.idea/dataSources.local.xml` | uuid별 사용자명 |
+| `.idea/dataSources.xml` | 이름·uuid·그룹·드라이버(`postgresql`/`redis`)·JDBC URL·AWS IAM 속성(`AWS.*`, R76) |
+| `.idea/dataSources.local.xml` | uuid별 사용자명·인증 방식(`auth-provider`, R76) |
 | `.idea/data_source_mapping.xml` | `queries/` 파일별 접속 uuid |
-| `.env` | 비밀번호 `PG_<이름>_PASSWORD`, `REDIS_<이름>_PASSWORD`, 저장소 비밀값 `OS_`·`LOKI_`·`PROM_<이름>_PASSWORD`·`GRAFANA_<이름>_TOKEN`(R60.1), 그룹 키·IV `<그룹>_AES_KEY`·`<그룹>_AES_IV`(R37·R52) |
+| `.env` | 비밀번호 `PG_<이름>_PASSWORD`, `REDIS_<이름>_PASSWORD`, 저장소 비밀값 `OS_`·`LOKI_`·`PROM_<이름>_PASSWORD`·`GRAFANA_<이름>_TOKEN`(R60.1), 그룹 키·IV `<그룹>_AES_KEY`·`<그룹>_AES_IV`(R37·R52), RDS IAM 프로필·리전 `PG_<이름>_AWS_PROFILE`·`PG_<이름>_AWS_REGION`(R76) |
 | `.dbtui/user360.json` | 사용자 한눈에 보기 조회 목록(R51, 없으면 빈 목록) |
 | `.dbtui/flows.json` | 이벤트 흐름 목록(R69, 없으면 빈 목록). 접속 이름·테이블·열 이름만 든다 |
 | `.dbtui/boards/<이름>.json` | 쿼리 보드(R70, 없으면 보드 없음). 제목·새로고침 간격·패널(접속 이름·질의·흐름 이름·보기)만 든다 |
@@ -862,6 +862,17 @@ DataGrip 프로젝트 하나를 원본으로 삼아 PostgreSQL과 Redis를 한 �
   - 예: 되살리기는 실행마다 접속당 한 번이다(그 뒤 접고 `r`로 새로고침해도 다시 펼치지 않는다). 그 실행에서 목록을 읽지 않은 접속은 예전 기억을 그대로 두고 `.idea`에서 없어진 접속의 기억은 버린다. 노드는 500개까지 기억한다.
   - 단, 켤 때 접속 줄 자체는 펼치지 않는다. prod 를 포함해 어느 접속에도 펼침만을 위해 붙지 않는다. 읽기 전용 저장소(R60) 노드 펼침은 기억하지 않는다.
 - R75.7 키 안내(R74)는 기록이 있을 때 결과 거르기 입력에 `↑↓ 이전 거르기`, 테이블 보기 WHERE 입력에 `↑↓ 이전 조건`을 덧붙여야 한다. 기록이 없으면(prod WHERE 포함) 붙이지 않는다.
+
+### R76 RDS IAM 인증
+
+들일 시간: 하루. 함정: 토큰은 15분만 유효하지만 접속할 때만 검사한다. 그래서 풀이 연결을 새로 열 때마다 새로 만들고 담아 두지 않는다. 별칭 호스트(`write.db.01.mp.stg.local`)로 붙어도 토큰은 실제 RDS 엔드포인트로 서명해야 RDS 가 받는다. RDS 인증서는 Amazon RDS CA 라 시스템 루트에 없다.
+
+- R76.1 DataGrip PostgreSQL 접속의 `dataSources.local.xml` `auth-provider`가 `aws.rds.iam`(AWS Toolkit 의 AWS IAM 인증)이거나 `.env`에 `PG_<이름>_AWS_PROFILE`이 있으면 db는 비밀번호 대신 RDS IAM 토큰으로 인증해야 한다. 이때 `PG_<이름>_PASSWORD`가 없어도 오류가 아니다.
+  - 예: `auth-provider` `aws.rds.iam`, 사용자 `jhj@marpple.com`, `AWS.CredentialId` `profile:marpple-developer` → 프로필 `marpple-developer`의 자격 증명(credential_process 포함)으로 만든 토큰을 비밀번호 자리에 보낸다.
+  - 예: `auth-provider`가 `dg.aws.profile`(DataGrip 내장)이면 프로필 속성 이름을 몰라 `PG_<이름>_AWS_PROFILE`이 있을 때만 IAM 이다. 둘 다 없으면 R1.1 비밀번호 접속 그대로다.
+- R76.2 프로필은 `PG_<이름>_AWS_PROFILE`, 없으면 `AWS.CredentialId`의 `profile:` 뒤 이름, 그것도 없으면 AWS 기본 체인이다. 리전은 `PG_<이름>_AWS_REGION`, `AWS.RegionId`, 프로필 리전, `ap-northeast-2` 순이다. 서명 호스트·포트는 `AWS.RdsSigningHost`·`AWS.RdsSigningPort`, 없으면 JDBC URL 의 호스트·포트다.
+- R76.3 토큰은 `aws rds generate-db-auth-token`과 같은 SigV4 사전 서명(서비스 `rds-db`, `Action=connect&DBUser=<사용자>`, 900초)에서 `https://`를 뗀 글이어야 한다. IAM 접속은 sslmode 가 `disable`·`allow`·`prefer`여도 `require`로 붙는다(CA 는 보지 않는다).
+  - 단, 토큰·자격 증명은 상태 줄·기록·로그·오류 글에 나오지 않는다. 자격 증명을 받지 못하면 `rds iam: aws credentials: <원인>`으로 실패한다.
 
 ## 4. 화면과 키
 
