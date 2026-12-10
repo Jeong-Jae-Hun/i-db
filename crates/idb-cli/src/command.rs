@@ -86,7 +86,7 @@ impl Env<'_> {
     }
 
     pub(crate) fn err_msg(&self, msg: &str, deadline: bool, conns: &[&str]) -> String {
-        let mut msg = msg.to_string();
+        let mut msg = idb_sources::secret::redact(msg);
         if deadline || Instant::now() >= self.deadline {
             msg = format!("시간 초과(--timeout {}): {msg}", duration_string(self.o.timeout_ns));
         }

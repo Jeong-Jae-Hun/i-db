@@ -68,7 +68,11 @@ pub async fn resolve_flow(clients: &Clients, conns: &[Conn], f: &Flow, prod: boo
             Some(c) if c.env() == "prod" && !prod => (None, String::new(), DASH_PROD_HINT.to_string()),
             Some(c) => match outbox_count(clients, c, o, deadline).await {
                 Ok(st) => (Some(st), String::new(), String::new()),
-                Err(e) => (None, one_line(&redact(&e.to_string(), &c.password)), String::new()),
+                Err(e) => (
+                    None,
+                    one_line(&idb_sources::secret::redact(&redact(&e.to_string(), &c.password))),
+                    String::new(),
+                ),
             },
         }
     };

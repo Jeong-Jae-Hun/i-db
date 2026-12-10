@@ -153,6 +153,7 @@ impl Pg {
         if c.kind != Some(Kind::Pg) {
             return Err(Error::msg(format!("{} is not a postgresql connection", c.name)));
         }
+        let c = &crate::secret::resolve(c).await?;
         let port = if c.port == 0 { 5432 } else { c.port };
         // 원격은 TLS 를 강제해 평문으로 떨어지지 않게 한다. 로컬 컨테이너는 보통 TLS 가 없어 prefer 로 둔다
         let local = c.host == "localhost" || c.host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
@@ -192,7 +193,11 @@ impl Pg {
             sem: Arc::new(Semaphore::new(MAX_CONNS)),
         }));
         // pgxpool.Ping 처럼 연결 하나를 열어 확인하고 풀에 둔다
-        let mut p = pg.acquire().await?;
+        let mut p = pg.acquire().await.inspect_err(|e| {
+            if e.to_string().contains("(SQLSTATE 28P01)") {
+                crate::secret::forget(c);
+            }
+        })?;
         p.conn().exec("-- ping").await?;
         p.release();
         Ok(pg)

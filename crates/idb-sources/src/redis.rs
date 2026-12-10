@@ -95,6 +95,15 @@ impl RedisConn {
     /// 평문 PING 을 먼저 하고, 3초 안에 답이 없으면 TLS 로 다시 붙는다.
     /// ElastiCache 인증서는 *.cache.amazonaws.com 이라 .local 별칭과 맞지 않으므로 서버 이름은 CNAME 대상을 쓴다(명세 R4.3).
     pub async fn open(c: &ConnInfo) -> Result<RedisConn, Error> {
+        let c = &crate::secret::resolve(c).await?;
+        let r = Self::open_resolved(c).await;
+        if r.as_ref().is_err_and(|e| e.to_string().contains("WRONGPASS")) {
+            crate::secret::forget(c);
+        }
+        r
+    }
+
+    async fn open_resolved(c: &ConnInfo) -> Result<RedisConn, Error> {
         let port = if c.port == 0 { 6379 } else { c.port };
         let db = if c.db.is_empty() {
             0

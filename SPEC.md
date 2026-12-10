@@ -17,7 +17,7 @@ DataGrip 프로젝트 하나를 원본으로 삼아 PostgreSQL과 Redis를 한 �
 | `.idea/dataSources.xml` | 이름·uuid·그룹·드라이버(`postgresql`/`redis`)·JDBC URL·AWS IAM 속성(`AWS.*`, R76) |
 | `.idea/dataSources.local.xml` | uuid별 사용자명·인증 방식(`auth-provider`, R76) |
 | `.idea/data_source_mapping.xml` | `queries/` 파일별 접속 uuid |
-| `.env` | 비밀번호 `PG_<이름>_PASSWORD`, `REDIS_<이름>_PASSWORD`, 저장소 비밀값 `OS_`·`LOKI_`·`PROM_<이름>_PASSWORD`·`GRAFANA_<이름>_TOKEN`(R60.1), 그룹 키·IV `<그룹>_AES_KEY`·`<그룹>_AES_IV`(R37·R52), RDS IAM 프로필·리전 `PG_<이름>_AWS_PROFILE`·`PG_<이름>_AWS_REGION`(R76) |
+| `.env` | 비밀번호 `PG_<이름>_PASSWORD`, `REDIS_<이름>_PASSWORD`, 저장소 비밀값 `OS_`·`LOKI_`·`PROM_<이름>_PASSWORD`·`GRAFANA_<이름>_TOKEN`(R60.1), 그룹 키·IV `<그룹>_AES_KEY`·`<그룹>_AES_IV`(R37·R52), RDS IAM 프로필·리전·사용자 `PG_<이름>_AWS_PROFILE`·`PG_<이름>_AWS_REGION`·`PG_<이름>_AWS_USER`(R76), Secrets Manager 비밀 `<접두>_<이름>_AWS_SECRET`(R77) |
 | `.dbtui/user360.json` | 사용자 한눈에 보기 조회 목록(R51, 없으면 빈 목록) |
 | `.dbtui/flows.json` | 이벤트 흐름 목록(R69, 없으면 빈 목록). 접속 이름·테이블·열 이름만 든다 |
 | `.dbtui/boards/<이름>.json` | 쿼리 보드(R70, 없으면 보드 없음). 제목·새로고침 간격·패널(접속 이름·질의·흐름 이름·보기)만 든다 |
@@ -873,6 +873,22 @@ DataGrip 프로젝트 하나를 원본으로 삼아 PostgreSQL과 Redis를 한 �
 - R76.2 프로필은 `PG_<이름>_AWS_PROFILE`, 없으면 `AWS.CredentialId`의 `profile:` 뒤 이름, 그것도 없으면 AWS 기본 체인이다. 리전은 `PG_<이름>_AWS_REGION`, `AWS.RegionId`, 프로필 리전, `ap-northeast-2` 순이다. 서명 호스트·포트는 `AWS.RdsSigningHost`·`AWS.RdsSigningPort`, 없으면 JDBC URL 의 호스트·포트다.
 - R76.3 토큰은 `aws rds generate-db-auth-token`과 같은 SigV4 사전 서명(서비스 `rds-db`, `Action=connect&DBUser=<사용자>`, 900초)에서 `https://`를 뗀 글이어야 한다. IAM 접속은 sslmode 가 `disable`·`allow`·`prefer`여도 `require`로 붙는다(CA 는 보지 않는다).
   - 단, 토큰·자격 증명은 상태 줄·기록·로그·오류 글에 나오지 않는다. 자격 증명을 받지 못하면 `rds iam: aws credentials: <원인>`으로 실패한다.
+- R76.4 `.env`에 `PG_<이름>_AWS_USER`가 있으면 IAM 접속의 DB 사용자는 그 값이어야 한다. DataGrip 사용자명은 공용 비밀번호 계정이고 IAM 계정은 사람마다 달라서다. `PG_<이름>_AWS_SECRET`(R77)이 있는 접속은 `AWS_PROFILE`이 있어도 IAM 이 아니다.
+  - 예: `.idea` 사용자 `cimestgdba`, `PG_CIME_STG_AWS_PROFILE=marpple-admin-read`, `PG_CIME_STG_AWS_USER=jhj@marpple.com` → `jhj@marpple.com` 토큰으로 붙는다.
+- R76.5 `AWS.RdsSigningHost`가 없으면 서명 호스트는 접속 호스트의 CNAME 사슬 끝(R4.3과 같은 조회)이어야 한다. CNAME 이 없으면 접속 호스트다. RDS 는 별칭 이름으로 서명한 토큰을 거절하고 엔드포인트(클러스터·인스턴스) 이름으로 서명한 토큰은 받는다.
+  - 예: `write.db.01.mp.stg.local` → `stg-main-mco-test-rds.….rds.amazonaws.com` 으로 서명하고 `write.db.01.mp.stg.local` 로 붙는다.
+
+### R77 Secrets Manager 비밀번호
+
+들일 시간: 하루. 함정: 서비스 비밀은 비밀번호 하나가 아니라 env 묶음이라 값이 연결 URL 인 경우가 많다. 비밀값은 비밀번호만 꺼내 쓰고 묶음의 다른 값은 들고 있지 않는다. 같은 비밀을 여러 접속이 함께 쓴다(쓰기·읽기 접속).
+
+- R77.1 `.env`에 `<접두>_<이름>_AWS_SECRET=<비밀 ID>[#<키>]`가 있으면(접두는 R60.1 비밀값 키와 같은 `PG`·`REDIS`·`OS`·`LOKI`·`PROM`·`GRAFANA`) db는 `<접두>_<이름>_PASSWORD`(Grafana 는 `_TOKEN`) 대신 AWS Secrets Manager 의 그 비밀에서 비밀번호를 읽어야 한다. 자격 증명은 `<접두>_<이름>_AWS_PROFILE`(없으면 기본 체인), 리전은 `<접두>_<이름>_AWS_REGION`, 프로필 리전, `ap-northeast-2` 순이다. 이때 `.env` 비밀번호가 없어도 오류가 아니고, 둘 다 있으면 비밀이 앞선다.
+  - 예: `PG_WAEM_STG_AWS_SECRET=svc/stg_waem#DATABASE_URL`, `PG_WAEM_STG_AWS_PROFILE=marpple-admin-read`.
+- R77.2 `#<키>`가 있으면 비밀값을 JSON 객체로 읽어 그 키의 값을 쓴다. 키가 없으면 JSON 객체의 `password`, JSON 이 아니면 비밀값 전체다. 고른 값이 `postgres://`·`postgresql://`·`redis://`·`rediss://` URL 이면 URL 의 비밀번호(퍼센트 디코딩)만 쓴다. 키가 없거나 URL 에 비밀번호가 없으면 비밀 ID·키 이름만 담은 오류로 실패한다.
+  - 예: `svc/stg_tts_cime#BE__REDIS_URL` 값 `redis://:pw@host:6379` → `pw`. `infra/stg_ness_rds_master`(키 없음) → JSON `password`.
+- R77.3 비밀번호는 접속을 처음 열 때 읽고 프로세스 메모리에만 둔다. 같은 비밀·키·프로필·리전은 한 번만 읽는다. 디스크·실행 기록·`db serve` 응답에 남기지 않는다. 인증이 실패한 접속(PostgreSQL `28P01`, Redis `WRONGPASS`)은 그 값을 버려 다음 연결에서 다시 읽는다(비밀이 바뀐 경우).
+  - 단, 읽은 비밀번호는 R3.5·R58.3 가림에 더한다.
+- R77.4 자격 증명을 받지 못하거나 만료됐으면 `<이름>: aws secret <비밀 ID>: aws credentials: <원인> (AWS 로그인 필요)`로 실패한다. 서비스가 거절하면(`AccessDeniedException` 등) 코드·메시지를 그대로 보인다. RDS IAM(R76) 자격 증명 실패도 같은 `(AWS 로그인 필요)`를 붙인다.
 
 ## 4. 화면과 키
 
