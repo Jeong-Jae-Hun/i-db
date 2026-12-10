@@ -139,6 +139,7 @@ pub trait Backend: Send + Sync {
 
 /// 접속 c 의 Backend 를 연다. 아직 옮기지 않은 종류는 `<종류> source is not built in` 오류다(Go 의 등록 안 된 종류와 같은 글).
 pub async fn open(c: &Conn) -> Result<Box<dyn Backend>, Error> {
+    let c = &crate::secret::resolve(c).await?;
     match c.kind {
         Some(Kind::DynamoDb) => Ok(Box::new(crate::dynamo::Backend::new(c).await?)),
         Some(Kind::Athena) => Ok(Box::new(crate::athena::Backend::new(c).await?)),
@@ -213,7 +214,7 @@ pub async fn test_conn(c: &Conn) -> Result<String, String> {
         },
         Err(e) => e.to_string(),
     };
-    Err(redact(&err, &c.password))
+    Err(crate::secret::redact(&redact(&err, &c.password)))
 }
 
 #[cfg(test)]

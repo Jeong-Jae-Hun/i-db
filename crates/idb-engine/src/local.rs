@@ -1120,7 +1120,7 @@ impl LocalEngine {
 
     /// 내보낼 글로 만든다. 서버가 비밀번호·키를 되돌려줘도 나오지 않게 그 접속의 비밀번호와 모든 AES 키·IV 를 지운다(CLI err_text 와 같다).
     fn clean(&self, c: &Conn, msg: &str) -> String {
-        let mut msg = redact(msg, &c.password);
+        let mut msg = idb_sources::secret::redact(&redact(msg, &c.password));
         for v in self.proj().aes_env.values() {
             msg = redact(&msg, v);
         }
@@ -1129,7 +1129,7 @@ impl LocalEngine {
 
     /// 접속을 모를 때(프로젝트 경고·여러 접속 조회)는 모든 비밀번호를 지운다.
     fn clean_all(&self, msg: &str) -> String {
-        let mut msg = msg.to_string();
+        let mut msg = idb_sources::secret::redact(msg);
         for c in &self.proj().conns {
             msg = redact(&msg, &c.password);
         }

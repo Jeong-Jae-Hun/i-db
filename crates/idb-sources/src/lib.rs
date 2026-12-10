@@ -22,6 +22,7 @@ pub mod opensearch;
 pub mod pg;
 pub mod redis;
 pub mod schemadiff;
+pub mod secret;
 pub mod source;
 mod tls;
 

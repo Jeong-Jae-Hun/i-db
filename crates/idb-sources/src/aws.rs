@@ -10,6 +10,9 @@ use aws_smithy_types::error::metadata::ProvideErrorMetadata;
 use aws_smithy_types::timeout::TimeoutConfig;
 use idb_core::project::Conn;
 
+/// 자격 증명 실패 글 끝에 붙인다(R77.4). 대개 SSO 세션 만료라 다시 로그인하면 풀린다
+pub(crate) const LOGIN_HINT: &str = "(AWS 로그인 필요)";
+
 /// SDK 설정을 만든다. HTTP 클라이언트는 rustls(ring)이고 리다이렉트를 따라가지 않는다(3xx 는 SDK 가 오류로 낸다).
 /// 요청 하나는 Go 저장소 HTTP 클라이언트처럼 2분에서 끊는다.
 pub(crate) async fn sdk_config(c: &Conn) -> SdkConfig {

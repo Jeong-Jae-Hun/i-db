@@ -111,6 +111,11 @@ pub struct Conn {
     /// RDS IAM 토큰을 서명할 호스트·포트다(AWS.RdsSigningHost·Port). 비면 host·port 다
     pub signing_host: String,
     pub signing_port: u16,
+    /// 비밀번호를 읽을 Secrets Manager 비밀 `<ID>[#<키>]` 이다(R77). 비면 password 를 그대로 쓴다
+    pub secret: String,
+    /// 비밀을 읽을 프로필·리전이다(`<접두>_<이름>_AWS_PROFILE`·`_AWS_REGION`). profile·region 과 나눠야 접속 창 저장이 `.env` 값을 접속 파일에 옮기지 않는다
+    pub secret_profile: String,
+    pub secret_region: String,
     pub folder: String,
     /// 접속을 읽은 곳이다. `SOURCE_DB` 면 `.dbtui/connections.json`, 비면 DataGrip `.idea` 다
     pub source: String,
@@ -388,6 +393,7 @@ pub fn load_project(dir: &Path) -> Result<Project, LoadError> {
             let props: Vec<_> = s.props.iter().chain(l.iter().flat_map(|l| &l.props)).collect();
             rds_iam(&mut c, l.map(|l| l.auth_provider.as_str()).unwrap_or(""), &props, &env);
         }
+        env_secret(&mut c, &env);
         p.conns.push(c);
     }
     load_db_conns(&mut p, &env)?;
@@ -402,16 +408,19 @@ pub fn load_project(dir: &Path) -> Result<Project, LoadError> {
 }
 
 /// DataGrip AWS IAM 인증(AWS Toolkit 의 auth-provider `aws.rds.iam`)이거나 `.env` 에 `PG_<이름>_AWS_PROFILE` 이 있으면
-/// 접속을 RDS IAM 인증으로 둔다. `.env` 의 프로필·리전이 XML 값보다 앞선다.
+/// 접속을 RDS IAM 인증으로 둔다. `.env` 의 프로필·리전·사용자가 XML 값보다 앞서고, `PG_<이름>_AWS_SECRET` 이 있으면 IAM 이 아니다(R76.4).
 fn rds_iam(c: &mut Conn, provider: &str, props: &[&(String, String)], env: &HashMap<String, String>) {
     let prop = |k: &str| props.iter().find(|(n, _)| n == k).map(|(_, v)| v.trim()).unwrap_or("");
     let n = env_name(&c.name);
     let key = |suffix: &str| env.get(&format!("PG_{n}_{suffix}")).map(|v| v.trim()).filter(|v| !v.is_empty());
     let env_profile = key("AWS_PROFILE");
-    if provider != "aws.rds.iam" && env_profile.is_none() {
+    if (provider != "aws.rds.iam" && env_profile.is_none()) || key("AWS_SECRET").is_some() {
         return;
     }
     c.auth = AUTH_RDS_IAM.into();
+    if let Some(user) = key("AWS_USER") {
+        c.user = user.into();
+    }
     // AWS Toolkit 의 자격 증명 id 는 `profile:<이름>` 이다. 다른 꼴은 기본 체인에 맡긴다
     c.profile = env_profile
         .unwrap_or_else(|| prop("AWS.CredentialId").strip_prefix("profile:").unwrap_or(""))
@@ -419,6 +428,20 @@ fn rds_iam(c: &mut Conn, provider: &str, props: &[&(String, String)], env: &Hash
     c.region = key("AWS_REGION").unwrap_or_else(|| prop("AWS.RegionId")).into();
     c.signing_host = prop("AWS.RdsSigningHost").into();
     c.signing_port = prop("AWS.RdsSigningPort").parse().unwrap_or(0);
+}
+
+/// `.env` 에 `<접두>_<이름>_AWS_SECRET` 이 있으면 비밀번호를 Secrets Manager 에서 읽게 둔다(R77.1).
+/// 접두는 비밀번호 키에서 `_PASSWORD`·`_TOKEN` 을 뗀 것이고 같은 접두의 프로필·리전이 있으면 쓴다.
+fn env_secret(c: &mut Conn, env: &HashMap<String, String>) {
+    let pw_key = password_key(c.kind, &c.name);
+    let Some(prefix) = pw_key.strip_suffix("_PASSWORD").or_else(|| pw_key.strip_suffix("_TOKEN")) else {
+        return;
+    };
+    let key = |suffix: &str| env.get(&format!("{prefix}_{suffix}")).map(|v| v.trim()).filter(|v| !v.is_empty());
+    let Some(secret) = key("AWS_SECRET") else { return };
+    c.secret = secret.into();
+    c.secret_profile = key("AWS_PROFILE").unwrap_or("").into();
+    c.secret_region = key("AWS_REGION").unwrap_or("").into();
 }
 
 fn read_optional<T: Default>(path: &Path, parse: fn(&[u8]) -> Result<T, String>) -> Result<T, LoadError> {
@@ -606,6 +629,7 @@ fn load_db_conns(p: &mut Project, env: &HashMap<String, String>) -> Result<(), L
             continue;
         }
         c.password = env_password(env, c.kind, &c.name);
+        env_secret(&mut c, env);
         p.conns.push(c);
     }
     Ok(())
@@ -920,6 +944,89 @@ mod tests {
             (c.auth.as_str(), c.profile.as_str(), c.region.as_str()),
             (AUTH_RDS_IAM, "marpple-admin-read", "")
         );
+    }
+
+    #[test]
+    fn env_AWS_USER_는_IAM_사용자를_덮고_AWS_SECRET_이_있으면_IAM_이_아니다() {
+        let env = HashMap::from([
+            ("PG_CIME_STG_AWS_PROFILE".to_string(), "marpple-admin-read".to_string()),
+            ("PG_CIME_STG_AWS_USER".to_string(), "jhj@marpple.com".to_string()),
+        ]);
+        let mut c = Conn {
+            name: "cime-stg".into(),
+            user: "cimestgdba".into(),
+            ..Default::default()
+        };
+        rds_iam(&mut c, "", &[], &env);
+        assert_eq!((c.auth.as_str(), c.user.as_str()), (AUTH_RDS_IAM, "jhj@marpple.com"));
+
+        let mut env = env;
+        env.insert("PG_CIME_STG_AWS_SECRET".into(), "svc/stg_cime#DATABASE_URL".into());
+        let mut c = Conn {
+            name: "cime-stg".into(),
+            user: "cimestgdba".into(),
+            ..Default::default()
+        };
+        rds_iam(&mut c, "aws.rds.iam", &[], &env);
+        assert_eq!((c.auth.as_str(), c.user.as_str()), ("", "cimestgdba"));
+    }
+
+    #[test]
+    fn env_AWS_SECRET_은_접두별로_비밀과_프로필_리전을_읽는다() {
+        let dir = tempfile::tempdir().unwrap();
+        let idea = dir.path().join(".idea");
+        fs::create_dir_all(&idea).unwrap();
+        fs::write(
+            idea.join("dataSources.xml"),
+            r#"<project version="4"><component name="DataSourceManagerImpl">
+            <data-source source="LOCAL" name="waem-stg" uuid="u1"><driver-ref>postgresql</driver-ref>
+            <jdbc-url>jdbc:postgresql://h1:5432/app</jdbc-url></data-source>
+            <data-source source="LOCAL" name="tts-stg" uuid="u2"><driver-ref>redis</driver-ref>
+            <jdbc-url>jdbc:redis://h2:6379/0</jdbc-url></data-source>
+            </component></project>"#,
+        )
+        .unwrap();
+        fs::create_dir_all(dir.path().join(".dbtui")).unwrap();
+        fs::write(
+            dir.path().join(".dbtui").join("connections.json"),
+            r#"[{"uuid":"u3","name":"graf","kind":"grafana","url":"https://g.local","auth":"token"}]"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join(".env"),
+            [
+                "PG_WAEM_STG_AWS_SECRET=svc/stg_waem#DATABASE_URL",
+                "PG_WAEM_STG_AWS_PROFILE=marpple-admin-read",
+                "PG_WAEM_STG_PASSWORD=old",
+                "REDIS_TTS_STG_AWS_SECRET=svc/stg_tts_cime#BE__REDIS_URL",
+                "REDIS_TTS_STG_AWS_REGION=us-east-1",
+                "GRAFANA_GRAF_AWS_SECRET=infra/grafana",
+                "PG_TTS_STG_AWS_SECRET=wrong-prefix",
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+
+        let p = load_project(dir.path()).unwrap();
+        let got = |name: &str| {
+            let c = p.conn_by_name(name).unwrap();
+            (c.secret.clone(), c.secret_profile.clone(), c.secret_region.clone(), c.auth.clone())
+        };
+        assert_eq!(
+            got("waem-stg"),
+            (
+                "svc/stg_waem#DATABASE_URL".into(),
+                "marpple-admin-read".into(),
+                "".into(),
+                "".into()
+            )
+        );
+        assert_eq!(
+            got("tts-stg"),
+            ("svc/stg_tts_cime#BE__REDIS_URL".into(), "".into(), "us-east-1".into(), "".into())
+        );
+        assert_eq!(got("graf"), ("infra/grafana".into(), "".into(), "".into(), "token".into()));
+        assert!(p.warnings.is_empty(), "{:?}", p.warnings);
     }
 
     #[test]

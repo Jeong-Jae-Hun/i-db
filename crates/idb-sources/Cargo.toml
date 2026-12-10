@@ -29,6 +29,7 @@ aws-sdk-eventbridge.workspace = true
 aws-sdk-scheduler.workspace = true
 aws-sdk-sfn.workspace = true
 aws-sdk-s3.workspace = true
+aws-sdk-secretsmanager.workspace = true
 chrono.workspace = true
 url.workspace = true
 percent-encoding.workspace = true

@@ -439,7 +439,7 @@ async fn run_panel(clients: &Clients, conns: &[Conn], p: &Panel, prod: bool, dea
                 r.err.push_str(&format!(": {reason}"));
             }
         }
-        Err(e) => r.err = one_line(&redact(&source::err_text(&e), &c.password)),
+        Err(e) => r.err = one_line(&idb_sources::secret::redact(&redact(&source::err_text(&e), &c.password))),
     }
     r
 }

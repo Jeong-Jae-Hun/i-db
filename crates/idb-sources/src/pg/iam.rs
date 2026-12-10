@@ -31,8 +31,9 @@ impl Iam {
         Ok(Iam {
             creds,
             region: cfg.region().map_or(DEFAULT_REGION.into(), |r| r.to_string()),
+            // RDS 는 별칭(CNAME) 이름으로 서명한 토큰을 거절하고 엔드포인트 이름으로 서명한 토큰만 받는다(R76.5)
             host: if c.signing_host.is_empty() {
-                c.host.clone()
+                crate::dns::lookup_cname(&c.host).await.unwrap_or_else(|| c.host.clone())
             } else {
                 c.signing_host.clone()
             },
@@ -41,11 +42,13 @@ impl Iam {
     }
 
     pub(crate) async fn token(&self, user: &str) -> Result<String, Error> {
-        let creds = self
-            .creds
-            .provide_credentials()
-            .await
-            .map_err(|e| Error::msg(format!("rds iam: aws credentials: {}", crate::aws::chain_text(&e))))?;
+        let creds = self.creds.provide_credentials().await.map_err(|e| {
+            Error::msg(format!(
+                "rds iam: aws credentials: {} {}",
+                crate::aws::chain_text(&e),
+                crate::aws::LOGIN_HINT
+            ))
+        })?;
         presign(&creds, &self.region, &self.host, self.port, user, SystemTime::now())
     }
 }

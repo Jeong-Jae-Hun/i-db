@@ -61,7 +61,10 @@ impl Health {
     pub fn failed(latency: Duration, err: &str, secret: &str) -> Health {
         Health {
             latency,
-            err: redact(err, secret).split_whitespace().collect::<Vec<_>>().join(" "),
+            err: crate::secret::redact(&redact(err, secret))
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" "),
             ..Default::default()
         }
     }
@@ -288,7 +291,7 @@ pub async fn test_db_conn(c: &Conn) -> Result<String, String> {
     }
     .await;
     cs.close().await;
-    r.map_err(|e: Error| redact(&e.to_string(), &c.password))
+    r.map_err(|e: Error| crate::secret::redact(&redact(&e.to_string(), &c.password)))
 }
 
 // ─── 아무 종류 ───
