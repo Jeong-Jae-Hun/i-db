@@ -84,8 +84,8 @@ DataGrip 프로젝트 하나를 원본으로 삼아 PostgreSQL과 Redis를 한 �
   - `require`는 libpq·pgx와 같이 암호화만 하고 서버 인증서는 검증하지 않는다(2026-11-17 결정: Go 판과 같은 동작 유지). 인증서까지 확인하려면 그 접속의 `sslmode`를 `verify-full`로 둔다.
   - 예: `redis.stg.example.internal`(평문 응답 없음) → TLS, 서버 이름은 CNAME 대상 `app-stg-001.xxxxxx.cache.amazonaws.com`.
   - 예: `valkey.stg.example.internal` → 평문 PONG, TLS 시도 안 함.
-- R4.4 db 전용 Redis 접속(R59.1)에 `tlsName`이 있으면 평문 시도와 CNAME 조회 없이 바로 TLS로 붙고, 서버 이름(SNI·인증서 검증)은 그 값이어야 한다. SSM 포트 포워딩처럼 `127.0.0.1`로 붙는 TLS 전용 캐시는 CNAME으로 이름을 알 수 없어서다. 비밀번호는 TLS 안에서만 보낸다.
-  - 예: `{"name":"stg-waem-cache","kind":"redis","host":"127.0.0.1","port":16380,"tlsName":"master.stg-waem-valkey.….cache.amazonaws.com"}` → `127.0.0.1:16380`에 TLS, 서버 이름은 엔드포인트.
+- R4.4 db 전용 Redis 접속(R59.1)에 `tlsName`이 있으면 평문 시도와 CNAME 조회 없이 바로 TLS로 붙고, 서버 이름(SNI·인증서 검증)은 그 값이어야 한다. 바스천 터널(`aws-login tunnel <대상>`, SSM 포트 포워딩)처럼 `127.0.0.1`로 붙는 TLS 전용 캐시는 CNAME으로 이름을 알 수 없어서다. 비밀번호는 TLS 안에서만 보낸다.
+  - 예: `aws-login tunnel stg-waem` 을 띄운 뒤 `{"name":"stg-waem-cache","kind":"redis","host":"127.0.0.1","port":16380,"tlsName":"master.stg-waem-valkey.….cache.amazonaws.com"}` → `127.0.0.1:16380`에 TLS, 서버 이름은 엔드포인트. 로컬 포트는 터널 대상 표(`/mco/bastion/targets`)의 `localPort` 다.
   - 예: `tlsName`이 없으면 R4.3 그대로다. 접속 창·`db conn edit`로 고쳐도 `tlsName`은 남는다(창에 칸은 없음).
 
 ### R5 queries 파일
