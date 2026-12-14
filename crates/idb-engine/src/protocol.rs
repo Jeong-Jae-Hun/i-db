@@ -474,6 +474,9 @@ pub struct ConnFields {
     pub output: String,
     #[serde(default)]
     pub sslmode: String,
+    /// 창에 칸이 없어 원래 값을 그대로 돌려보낸다(R4.4)
+    #[serde(default, rename = "tlsName", skip_serializing_if = "String::is_empty")]
+    pub tls_name: String,
     /// conn_get 의 답만: `.env` 에 비밀번호(토큰)가 있다
     #[serde(default)]
     pub has_password: bool,

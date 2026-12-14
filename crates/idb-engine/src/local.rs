@@ -852,6 +852,7 @@ impl LocalEngine {
             workgroup: c.workgroup,
             output: c.output,
             sslmode: c.sslmode,
+            tls_name: c.tls_name,
             has_password: !c.password.is_empty(),
         })
     }
@@ -1619,6 +1620,7 @@ fn conn_of_fields(f: ConnFields) -> Conn {
         workgroup: f.workgroup,
         output: f.output,
         sslmode: f.sslmode,
+        tls_name: f.tls_name,
         ..Default::default()
     }
 }
