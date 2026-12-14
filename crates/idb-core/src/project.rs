@@ -116,6 +116,8 @@ pub struct Conn {
     /// 비밀을 읽을 프로필·리전이다(`<접두>_<이름>_AWS_PROFILE`·`_AWS_REGION`). profile·region 과 나눠야 접속 창 저장이 `.env` 값을 접속 파일에 옮기지 않는다
     pub secret_profile: String,
     pub secret_region: String,
+    /// Redis TLS 의 서버 이름이다(R4.4). 있으면 평문 시도·CNAME 조회 없이 이 이름으로 TLS 검증한다
+    pub tls_name: String,
     pub folder: String,
     /// 접속을 읽은 곳이다. `SOURCE_DB` 면 `.dbtui/connections.json`, 비면 DataGrip `.idea` 다
     pub source: String,
@@ -576,6 +578,8 @@ pub(crate) struct ConnEntry {
     pub(crate) sslmode: String,
     pub(crate) workgroup: String,
     pub(crate) output: String,
+    #[serde(rename = "tlsName")]
+    pub(crate) tls_name: String,
 }
 
 fn load_db_conns(p: &mut Project, env: &HashMap<String, String>) -> Result<(), LoadError> {
@@ -606,6 +610,7 @@ fn load_db_conns(p: &mut Project, env: &HashMap<String, String>) -> Result<(), L
             sslmode: e.sslmode,
             workgroup: e.workgroup,
             output: e.output,
+            tls_name: e.tls_name,
             source: SOURCE_DB.into(),
             ..Default::default()
         };

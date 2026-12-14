@@ -159,6 +159,7 @@ fn entries_json(es: &[ConnEntry]) -> String {
         s("sslmode", &e.sslmode, true);
         s("workgroup", &e.workgroup, true);
         s("output", &e.output, true);
+        s("tlsName", &e.tls_name, true);
         let n = fields.len();
         for (j, (k, v)) in fields.into_iter().enumerate() {
             out.push_str(&format!("    \"{k}\": {v}"));
@@ -217,6 +218,7 @@ fn entry_of(c: &Conn) -> ConnEntry {
         sslmode: c.sslmode.clone(),
         workgroup: c.workgroup.clone(),
         output: c.output.clone(),
+        tls_name: c.tls_name.clone(),
     }
 }
 
@@ -238,6 +240,7 @@ fn conn_of(e: &ConnEntry) -> Conn {
         sslmode: e.sslmode.clone(),
         workgroup: e.workgroup.clone(),
         output: e.output.clone(),
+        tls_name: e.tls_name.clone(),
         source: SOURCE_DB.into(),
         ..Default::default()
     }
@@ -678,6 +681,27 @@ mod tests {
         assert_eq!(fs::metadata(d.join(".env")).unwrap().permissions().mode() & 0o777, 0o600);
         let p = load_project(d).unwrap();
         assert_eq!(p.conns[2].password, "p w&/");
+    }
+
+    #[test]
+    fn TLS_이름은_접속_파일에서_읽고_고쳐_써도_남는다() {
+        let dir = fixture(false);
+        let d = dir.path();
+        let mut c = conn("waem-cache", Kind::Redis, "127.0.0.1", "");
+        c.port = 16380;
+        c.tls_name = "master.stg-waem-valkey.urstc1.apn2.cache.amazonaws.com".into();
+        add_conn(d, c).unwrap();
+        add_conn(d, conn("plain", Kind::Redis, "h", "")).unwrap();
+        let json = read(conns_path(d));
+        assert_eq!(json.matches("\"tlsName\"").count(), 1, "빈 TLS 이름은 쓰지 않는다: {json}");
+        let got = load_project(d).unwrap().conn_by_name("waem-cache").unwrap().clone();
+        assert_eq!(got.tls_name, "master.stg-waem-valkey.urstc1.apn2.cache.amazonaws.com");
+        update_conn(d, "waem-cache", Conn { port: 16381, ..got }).unwrap();
+        let got = load_project(d).unwrap().conn_by_name("waem-cache").unwrap().clone();
+        assert_eq!(
+            (got.port, got.tls_name.as_str()),
+            (16381, "master.stg-waem-valkey.urstc1.apn2.cache.amazonaws.com")
+        );
     }
 
     #[test]

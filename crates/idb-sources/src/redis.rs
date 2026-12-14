@@ -92,7 +92,7 @@ pub struct RedisConn {
 }
 
 impl RedisConn {
-    /// 평문 PING 을 먼저 하고, 3초 안에 답이 없으면 TLS 로 다시 붙는다.
+    /// 평문 PING 을 먼저 하고, 3초 안에 답이 없으면 TLS 로 다시 붙는다. 접속에 TLS 이름이 있으면 바로 TLS 로 붙는다(명세 R4.4).
     /// ElastiCache 인증서는 *.cache.amazonaws.com 이라 .local 별칭과 맞지 않으므로 서버 이름은 CNAME 대상을 쓴다(명세 R4.3).
     pub async fn open(c: &ConnInfo) -> Result<RedisConn, Error> {
         let c = &crate::secret::resolve(c).await?;
@@ -117,6 +117,10 @@ impl RedisConn {
             password: c.password.clone(),
             db,
         };
+        // 포트 포워딩한 127.0.0.1 처럼 CNAME 으로 이름을 알 수 없는 접속은 이름을 적어 두고 TLS 로만 붙는다
+        if !c.tls_name.is_empty() {
+            return ping(&opts, Some(&c.tls_name)).await.map_err(PingError::into_error);
+        }
         // 평문 시도는 비밀번호 없이 한다. TLS 전용 서버에 비밀번호를 평문으로 흘리지 않기 위해서다
         let probe = Options {
             user: String::new(),
@@ -659,6 +663,46 @@ mod tests {
             Err(e) => e.to_string(),
             Ok(_) => "ok".into(),
         }
+    }
+
+    /// 첫 연결에서 받은 바이트를 돌려주고 끊는 가짜 서버에 c 로 붙는다.
+    async fn first_bytes(mut c: ConnInfo) -> Vec<u8> {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        c.host = "127.0.0.1".into();
+        c.port = l.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let n = tokio::time::timeout(Duration::from_secs(2), s.read(&mut buf))
+                .await
+                .unwrap()
+                .unwrap();
+            buf.truncate(n);
+            buf
+        });
+        let _ = tokio::time::timeout(Duration::from_secs(5), RedisConn::open(&c)).await;
+        server.await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn TLS_이름이_있으면_평문_시도_없이_그_이름으로_TLS_로_붙는다() {
+        let name = "master.stg-waem-valkey.urstc1.apn2.cache.amazonaws.com";
+        let got = first_bytes(ConnInfo {
+            name: "stg-waem-cache".into(),
+            tls_name: name.into(),
+            password: "pw-secret".into(),
+            ..Default::default()
+        })
+        .await;
+        assert_eq!(got.first(), Some(&0x16), "TLS ClientHello 로 시작한다");
+        assert!(got.windows(name.len()).any(|w| w == name.as_bytes()), "SNI 가 TLS 이름이다");
+        assert!(!got.windows(9).any(|w| w == b"pw-secret"));
+        let plain = first_bytes(ConnInfo {
+            name: "local".into(),
+            ..Default::default()
+        })
+        .await;
+        assert!(plain.starts_with(b"*"), "TLS 이름이 없으면 평문 PING 부터 한다");
     }
 
     #[tokio::test]
