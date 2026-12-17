@@ -1,8 +1,6 @@
 name: release
 
-# Pushing a v* tag tests the build, then builds db for linux (static musl) and darwin on amd64 and arm64
-# plus i-db.app for darwin arm64, and publishes them as the latest release with checksums.txt.
-# Archive names and checksums.txt match release.yml so `db update` keeps working after the cutover (docs/cutover.md).
+# v1.3.4 공개는 서명·공증된 macOS 배포물과 최종 체크섬 검증 뒤 수동으로 진행합니다.
 on:
   push:
     tags: ["v*"]
@@ -47,7 +45,6 @@ jobs:
       - run: cargo build --locked
       - run: cargo test --locked
 
-  # 빌드 작업들이 같은 초안에 올리고 publish 가 checksums.txt 를 더해 공개한다(파일을 넘기는 서드파티 액션 없이)
   draft:
     needs: test
     runs-on: ubuntu-latest
@@ -161,23 +158,3 @@ jobs:
           rm -rf dist/check && mkdir dist/check && ditto -x -k dist/i-db_darwin_arm64.zip dist/check
           codesign --verify --strict dist/check/i-db.app && rm -rf dist/check
       - run: gh release upload "$TAG" dist/i-db_darwin_arm64.zip -R "$GITHUB_REPOSITORY" --clobber
-
-  publish:
-    needs: [linux, darwin]
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - run: |
-          set -euo pipefail
-          mkdir dist
-          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D dist -p 'db_*.tar.gz' -p 'i-db_*.zip'
-          test "$(ls dist | wc -l)" -eq 5
-          # release.yml 과 같은 sha256sum 꼴(./이름)이다. db update 는 이름으로 줄을 찾아 zip 줄은 건너뛴다
-          (cd dist && sha256sum ./*.tar.gz ./*.zip > checksums.txt)
-          cat dist/checksums.txt
-          gh release upload "$TAG" dist/checksums.txt -R "$GITHUB_REPOSITORY" --clobber
-          gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false --latest
